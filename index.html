@@ -2195,6 +2195,59 @@ function findQuestions(unit, n){
   });
   return { list: hit.slice(0, n || 100), all: hit.length };
 }
+/* 勾选：全选一册 / 计数 / 批量加 / 整理重复包 */
+function tbPickAll(box, pid){
+  var list = document.querySelectorAll('.tb-pick[data-p="' + pid + '"]');
+  for(var i = 0; i < list.length; i++) list[i].checked = box.checked;
+  tbCountPick();
+}
+function tbCountPick(){
+  var on = document.querySelectorAll('.tb-pick:checked');
+  var lineEl = document.getElementById('tbCount');
+  if(!lineEl) return;
+  if(!on.length){ lineEl.textContent = '还没勾'; return; }
+  var lines = 0;
+  for(var i = 0; i < on.length; i++){
+    var pid = on[i].getAttribute('data-p'), li = +on[i].getAttribute('data-i');
+    var p = tbData().filter(function(x){ return x.id === pid; })[0];
+    var L = p && p.lessons[li];
+    if(L) lines += L.lines.length;
+  }
+  lineEl.textContent = '勾了 ' + on.length + ' 篇，共 ' + lines + ' 句';
+}
+function ddBatch(mode){
+  var on = document.querySelectorAll('.tb-pick:checked');
+  if(!on.length){ toast('先勾几篇'); return; }
+  var texts = [];
+  for(var i = 0; i < on.length; i++){
+    var pid = on[i].getAttribute('data-p'), li = +on[i].getAttribute('data-i');
+    var p = tbData().filter(function(x){ return x.id === pid; })[0];
+    var L = p && p.lessons[li];
+    if(L && L.lines) L.lines.forEach(function(t){ if(t) texts.push(t); });
+  }
+  if(!texts.length){ toast('这几篇是空的'); return; }
+  var items = texts.map(function(t){ return { id:uid('dd'), text:t, lang:ddLang(t), done:false, by:'', score:0 }; });
+  var st = ddData();
+  if(mode === 'append'){ st.items = (st.items || []).concat(items); }
+  else { st.items = items; state.ddIdx = 0; }
+  save(); closeModal(); render();
+  toast((mode === 'append' ? '追加 ' : '换成 ') + items.length + ' 句');
+}
+function tbDedupe(){
+  function sig(p){ return (p.lessons || []).map(function(L){ return (L.title || '') + '|' + (L.lines || []).length; }).join(';'); }
+  var seen = {}, keep = [], dropped = 0;
+  tbData().forEach(function(p){
+    var k = sig(p);
+    if(k && seen[k]){ dropped++; return; }
+    if(k) seen[k] = 1;
+    keep.push(p);
+  });
+  if(!dropped){ toast('没有重复的包'); return; }
+  db.textbook = keep;
+  save(); closeModal(); ddPickText();
+  toast('清掉了 ' + dropped + ' 个重复包');
+}
+
 function openResQuestions(){
   var list = resBank('questions');
   if(!list.length){
@@ -4870,6 +4923,14 @@ function tbImport(){
       if(bytesBefore + bytesAdd > 3200000){
         toast('这本书占地方不小，浏览器可能装不下，建议先删几本不用的');
       }
+      if(tbData().some(function(p){
+        if(p.name === pack.name) return true;
+        return (p.lessons || []).map(function(L){ return (L.title||'') + '|' + (L.lines||[]).length; }).join(';')
+            === (pack.lessons || []).map(function(L){ return (L.title||'') + '|' + (L.lines||[]).length; }).join(';');
+      })){
+        toast('这个包已经导过了，不用再导一次');
+        return;
+      }
       tbData().push(pack);
       try{
         save();
@@ -5331,10 +5392,13 @@ function ddPickText(){
       '<span class="tiny muted">　' + p.lessons.length + ' 篇</span>' +
       '<span class="g"><button class="btn xs" onclick="tbExport(\'' + p.id + '\')">导出</button>' +
       '<button class="btn xs" onclick="tbDrop(\'' + p.id + '\')">删除</button></span></div>';
+    packBlock += '<label class="tb-all"><input type="checkbox" onchange="tbPickAll(this, \'' + p.id + '\')"/>全选这一册</label>';
     p.lessons.forEach(function(L, i){
-      packBlock += '<div class="list-row"><span><b>' + esc(L.title) + '</b>' +
+      packBlock += '<div class="list-row"><span style="display:flex;align-items:center;gap:8px;min-width:0">' +
+        '<input type="checkbox" class="tb-pick" data-p="' + p.id + '" data-i="' + i + '" onchange="tbCountPick()"/>' +
+        '<b>' + esc(L.title) + '</b>' +
         '<span class="tiny muted">　' + (L.unit ? esc(L.unit) + ' · ' : '') + L.lines.length + ' 句</span></span>' +
-        '<span class="g"><button class="btn xs" onclick="ddUseLesson(\'' + p.id + '\',' + i + ')">用这篇</button></span></div>';
+        '<span class="g"><button class="btn xs" onclick="ddUseLesson(\'' + p.id + '\',' + i + ')">只用这篇</button></span></div>';
     });
     packBlock += '</div>';
   });
@@ -5352,6 +5416,10 @@ function ddPickText(){
       '<button class="btn xs primary" onclick="closeModal();tbImport()">导入教材包</button></span></div>' +
     (packBlock || '<div class="empty">还没有教材包。点「导入教材包」传一个 .json，整本书就都在这里了。</div>') +
     '<div class="tb-head" style="margin-top:14px"><b>读背任务</b></div>' + taskRows +
+    '<div class="tb-bar"><span id="tbCount">还没勾</span>' +
+      '<span class="g"><button class="btn xs" onclick="tbDedupe()">整理重复包</button>' +
+      '<button class="btn xs" onclick="ddBatch(\'append\')">勾的追加上去</button>' +
+      '<button class="btn xs primary" onclick="ddBatch(\'replace\')">勾的替换现有</button></span></div>' +
     '<p class="hint">点「用这篇」直接替换当前内容；点「导出」把这个包存成 .json，发给同事，对方导入就能用。' +
     ' 浏览器里的是副本，硬盘上的文件才是原件——清缓存丢了也不怕，重新导入就行。</p>',
     onOk:function(){ closeModal(); } });
@@ -5589,7 +5657,12 @@ function ddNext(){
     + '.res-k{font-size:11.5px;color:var(--ink2);background:var(--brand-l);border-radius:6px;padding:2px 7px}'
     + '.res-k b{color:var(--brand-6)}'
     + '.res-row{display:flex;align-items:center;gap:8px;padding:5px 0;font-size:12.5px;color:var(--ink2)}'
-    + '.res-row .g{margin-left:auto}';
+    + '.res-row .g{margin-left:auto}'
+    + '.tb-all{display:inline-flex;align-items:center;gap:6px;font-size:11.5px;color:var(--muted);margin:2px 0 4px;cursor:pointer}'
+    + '.tb-pick{accent-color:var(--brand);margin:0;flex:none}'
+    + '.tb-bar{display:flex;align-items:center;gap:10px;margin-top:14px;padding-top:10px;border-top:1px solid var(--line2);flex-wrap:wrap}'
+    + '.tb-bar #tbCount{font-size:12.5px;color:var(--brand-6);font-weight:600}'
+    + '.tb-bar .g{margin-left:auto;display:flex;gap:8px}';
   var st = document.createElement('style');
   st.textContent = css;
   document.head.appendChild(st);
